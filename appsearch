@@ -1,0 +1,100 @@
+#!/bin/bash
+# Search the Apple App Store and list app names + URLs from the first page of results.
+# Usage: appsearch [--strict] <search term>
+
+STRICT=0
+SEARCH=""
+for arg in "$@"; do
+    if [ "$arg" = "--strict" ]; then
+        STRICT=1
+    else
+        SEARCH="$arg"
+    fi
+done
+
+if [ -z "$SEARCH" ]; then
+    echo "Usage: appsearch [--strict] <search term>"
+    echo ""
+    echo "Search the Apple App Store and list app names + URLs."
+    echo "Searches iPhone, iPad, and Mac stores, deduplicating results."
+    echo ""
+    echo "Options:"
+    echo "  --strict  Only show apps whose name contains all words"
+    echo "            in the search term (case-insensitive, any order)."
+    echo "            Without --strict, all results from the App Store"
+    echo "            search are returned, including keyword matches."
+    echo ""
+    echo "Examples:"
+    echo "  appsearch \"photo editor\""
+    echo "  appsearch --strict \"photo editor\""
+    echo "  appsearch \"mural\" --strict"
+    exit 1
+fi
+
+TERM=$(echo "$SEARCH" | sed 's/ /+/g')
+UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+TMPDIR=$(mktemp -d)
+
+curl -s -L -A "$UA" "https://apps.apple.com/us/iphone/search?term=${TERM}" > "$TMPDIR/iphone.html" &
+curl -s -L -A "$UA" "https://apps.apple.com/us/ipad/search?term=${TERM}" > "$TMPDIR/ipad.html" &
+curl -s -L -A "$UA" "https://apps.apple.com/us/mac/search?term=${TERM}" > "$TMPDIR/mac.html" &
+wait
+
+python3 -c "
+import json, re, sys, os, glob
+
+strict = int('${STRICT}')
+search_words = '''${SEARCH}'''.lower().split()
+
+app_data = {}  # adam_id -> {title, rating, count, platforms}
+app_order = []  # preserve first-seen order
+
+platform_map = {'iphone': 'iPhone', 'ipad': 'iPad', 'mac': 'Mac'}
+
+for f in sorted(glob.glob(os.path.join('${TMPDIR}', '*.html'))):
+    platform = platform_map.get(os.path.basename(f).replace('.html', ''), '?')
+    html = open(f).read()
+    match = re.search(r'id=\"serialized-server-data\">([^<]+)', html)
+    if not match:
+        continue
+    data = json.loads(match.group(1))
+    try:
+        items = data['data'][0]['data']['shelves'][0]['items']
+    except (KeyError, IndexError):
+        continue
+    for item in items:
+        lockup = item.get('lockup', {})
+        adam_id = lockup.get('adamId', '')
+        if not adam_id:
+            continue
+        if adam_id in app_data:
+            app_data[adam_id]['platforms'].append(platform)
+        else:
+            title = lockup.get('title', '')
+            subtitle = lockup.get('subtitle', '')
+            rating = lockup.get('rating', '')
+            count = lockup.get('ratingCount', '')
+            slug = re.sub(r'[^a-zA-Z0-9]+', '-', title).strip('-').lower()
+            url = f'https://apps.apple.com/us/app/{slug}/id{adam_id}'
+            app_data[adam_id] = {
+                'title': title, 'subtitle': subtitle, 'url': url,
+                'rating': f'{rating}' if rating else '-',
+                'count': f'{count}' if count else '-',
+                'platforms': [platform],
+            }
+            app_order.append(adam_id)
+
+for adam_id in app_order:
+    app = app_data[adam_id]
+    if strict:
+        name_lower = app['title'].lower()
+        if not all(w in name_lower for w in search_words):
+            continue
+    platforms = ', '.join(app['platforms'])
+    t, u, r, c, s = app['title'], app['url'], app['rating'], app['count'], app['subtitle']
+    sub = f' — {s}' if s else ''
+    print(f'[{t}]({u}){sub} ({r} stars, {c} ratings) [{platforms}]')
+    print()
+"
+
+rm -rf "$TMPDIR"
