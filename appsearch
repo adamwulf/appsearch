@@ -69,6 +69,11 @@ for f in sorted(glob.glob(os.path.join('${TMPDIR}', '*.html'))):
             continue
         if adam_id in app_data:
             app_data[adam_id]['platforms'].append(platform)
+            item_count = lockup.get('ratingCount', 0)
+            if item_count:
+                existing = app_data[adam_id]['raw_count']
+                app_data[adam_id]['raw_count'] = existing + int(item_count)
+                app_data[adam_id]['count'] = str(app_data[adam_id]['raw_count'])
         else:
             title = lockup.get('title', '')
             subtitle = lockup.get('subtitle', '')
@@ -79,6 +84,7 @@ for f in sorted(glob.glob(os.path.join('${TMPDIR}', '*.html'))):
             app_data[adam_id] = {
                 'title': title, 'subtitle': subtitle, 'url': url,
                 'rating': f'{rating}' if rating else '-',
+                'raw_count': int(count) if count else 0,
                 'count': f'{count}' if count else '-',
                 'platforms': [platform],
             }
